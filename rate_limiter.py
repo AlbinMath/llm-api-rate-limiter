@@ -1,10 +1,11 @@
 import time
 import threading
 from collections import deque
-from typing import Dict, Tuple, TypedDict, Deque, List
+from typing import Deque, Dict, List, Tuple, TypedDict, Union
 
 Key = Tuple[str, str]
 Decision = Tuple[bool, int, int]
+BucketState = List[Union[float, int]]
 
 
 class StatsDict(TypedDict):
@@ -22,10 +23,9 @@ class RateLimiter:
         self.strategy = strategy
         self._lock = threading.Lock()
 
-        # Generic per-key state store.
-        # For policy_a: Key -> deque of timestamp floats
+        # For policy_a: Key -> deque of monotonic timestamp floats
         # For policy_b: Key -> [current_tokens_float, last_refill_time_float]
-        self._state: Dict[Key, object] = {}
+        self._state: Dict[Key, Union[Deque[float], BucketState]] = {}
 
         self._total_allowed = 0
         self._total_rejected = 0
@@ -84,7 +84,7 @@ class RateLimiter:
         if key not in self._state:
             self._state[key] = deque()
 
-        timestamps: Deque[float] = self._state[key]  # type: ignore
+        timestamps: Deque[float] = self._state[key]  # type: ignore[assignment]
 
         # Expired requests must be removed before evaluating the current request.
         while timestamps and timestamps[0] <= cutoff:
@@ -96,14 +96,11 @@ class RateLimiter:
             oldest = timestamps[0]
             reset_after_ms = max(0, int((oldest + window_sec - now) * 1000))
             return True, remaining, reset_after_ms
-        else:
-            remaining = 0
-            if timestamps:
-                oldest = timestamps[0]
-                reset_after_ms = max(0, int((oldest + window_sec - now) * 1000))
-            else:
-                reset_after_ms = 0
-            return False, remaining, reset_after_ms
+
+        remaining = 0
+        oldest = timestamps[0]
+        reset_after_ms = max(0, int((oldest + window_sec - now) * 1000))
+        return False, remaining, reset_after_ms
 
     def policy_b_limit(
         self,
@@ -124,8 +121,9 @@ class RateLimiter:
         if key not in self._state:
             self._state[key] = [float(capacity), now]
 
-        bucket: List[float] = self._state[key]  # type: ignore
-        tokens, last_time = bucket[0], bucket[1]
+        bucket: BucketState = self._state[key]  # type: ignore[assignment]
+        tokens = float(bucket[0])
+        last_time = float(bucket[1])
 
         elapsed = max(0.0, now - last_time)
         tokens = max(0.0, min(float(capacity), tokens + elapsed * refill_rate))
@@ -137,15 +135,15 @@ class RateLimiter:
             remaining = int(tokens)
             reset_after_ms = 0
             return True, remaining, reset_after_ms
+
+        bucket[0] = tokens
+        remaining = 0
+        if refill_rate > 0:
+            needed = 1.0 - tokens
+            reset_after_ms = max(0, int((needed / refill_rate) * 1000.0))
         else:
-            bucket[0] = tokens
-            remaining = 0
-            if refill_rate > 0:
-                needed = 1.0 - tokens
-                reset_after_ms = max(0, int((needed / refill_rate) * 1000))
-            else:
-                reset_after_ms = 0
-            return False, remaining, reset_after_ms
+            reset_after_ms = 0
+        return False, remaining, reset_after_ms
 
     def stats(self) -> StatsDict:
         """

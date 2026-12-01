@@ -34,6 +34,7 @@ async def expect_counts(
     count: int,
     expected_ok: int,
     expected_blocked: int,
+    strategy: str,
     label: str,
 ):
     responses = await burst(client, endpoint, client_id, count)
@@ -47,6 +48,19 @@ async def expect_counts(
     assert got_blocked == expected_blocked, (
         f"{label}: expected {expected_blocked} rejected, got {got_blocked}"
     )
+
+    for response in responses:
+        assert response.headers.get("X-RateLimit-Policy") == strategy, (
+            f"{label}: policy header mismatch: {response.headers.get('X-RateLimit-Policy')}"
+        )
+        remaining = int(response.headers["X-RateLimit-Remaining"])
+        reset_ms = int(response.headers["X-RateLimit-Reset-Ms"])
+        assert remaining >= 0, f"{label}: negative remaining {remaining}"
+        assert reset_ms >= 0, f"{label}: negative reset_ms {reset_ms}"
+        if response.status_code == 429:
+            assert remaining == 0, f"{label}: rejected request had remaining={remaining}"
+        elif strategy == "policy_b":
+            assert reset_ms == 0, f"{label}: accepted policy_b request had reset_ms={reset_ms}"
 
     return responses
 
@@ -68,12 +82,30 @@ async def main():
             strategy = stats["strategy"]
             assert strategy in {"policy_a", "policy_b"}, f"Unknown strategy: {strategy}"
 
+            burst_cap = LIMIT if strategy == "policy_a" else CAPACITY
+
             await expect_counts(
-                client, "/v1/chat", "alice", LIMIT + 1, LIMIT, 1, "same-key burst"
+                client,
+                "/v1/chat",
+                "alice",
+                burst_cap + 1,
+                burst_cap,
+                1,
+                strategy,
+                "same-key burst",
             )
-            await expect_counts(client, "/v1/chat", "bob", 1, 1, 0, "client isolation")
             await expect_counts(
-                client, "/v1/complete", "alice", 1, 1, 0, "endpoint isolation"
+                client, "/v1/chat", "bob", 1, 1, 0, strategy, "client isolation"
+            )
+            await expect_counts(
+                client,
+                "/v1/complete",
+                "alice",
+                1,
+                1,
+                0,
+                strategy,
+                "endpoint isolation",
             )
 
             if strategy == "policy_a":
@@ -82,8 +114,14 @@ async def main():
                     f"{BASE_URL}/v1/chat", headers={"X-Client-ID": "alice"}
                 )
                 assert response.status_code == 200, "policy_a recovery failed"
+                assert response.headers.get("X-RateLimit-Policy") == "policy_a", (
+                    "policy_a policy header mismatch"
+                )
                 assert int(response.headers["X-RateLimit-Remaining"]) == LIMIT - 1, (
                     "policy_a remaining mismatch"
+                )
+                assert 1 <= int(response.headers["X-RateLimit-Reset-Ms"]) <= WINDOW_MS, (
+                    "policy_a reset_after_ms out of range"
                 )
                 final_stats = await get_stats(client)
                 assert final_stats == {
@@ -95,12 +133,12 @@ async def main():
             else:
                 await asyncio.sleep((2 / REFILL_RATE) + 0.1)
                 await expect_counts(
-                    client, "/v1/chat", "alice", 3, 2, 1, "policy_b refill"
+                    client, "/v1/chat", "alice", 3, 2, 1, strategy, "policy_b refill"
                 )
                 final_stats = await get_stats(client)
                 assert final_stats == {
                     "strategy": "policy_b",
-                    "total_allowed": LIMIT + 4,
+                    "total_allowed": CAPACITY + 4,
                     "total_rejected": 2,
                     "active_keys": 3,
                 }, f"unexpected final stats: {final_stats}"
