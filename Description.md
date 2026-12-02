@@ -1,4 +1,8 @@
-# In-Memory Rate Limiter for an LLM API Gateway
+# Rate Limiter (LLM API Gateway)
+
+- **Source:** [LeetCode – Rate Limiter](https://leetcode.com/project/?detail=rate-limiter)
+- **Language:** Python 3.11
+- **AI Agent:** Allowed
 
 ## Background
 
@@ -17,3 +21,11 @@ Implement a rate limiter with two configurable strategies: **Sliding Window** an
 - Maintaining isolated state across clients and resources
 - Handling edge cases such as rejected requests, exhausted capacity, and partial recovery
 - Translating detailed algorithmic requirements into a reliable engineering implementation
+
+## Topics
+
+- Rate Limiting
+- Sliding Window
+- Token Bucket
+- Concurrency
+- Synchronization
